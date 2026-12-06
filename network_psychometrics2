@@ -1,0 +1,70 @@
+library(qgraph)
+
+# Veri (öğrencinin görmesi gerekmez): basit bir zincir
+set.seed(1); n <- 300
+Insomnia      <- rnorm(n)
+Fatigue       <-  0.6 * Insomnia      + rnorm(n)
+Focus         <- -0.6 * Fatigue       + rnorm(n)
+Anxiety       <- -0.6 * Focus         + rnorm(n)
+Worthlessness <-  0.6 * Anxiety       + rnorm(n)
+Isolation     <-  0.6 * Worthlessness + rnorm(n)
+data <- data.frame(Insomnia, Fatigue, Focus, Anxiety, Worthlessness, Isolation)
+
+# ANALİZ: iki satır
+qgraph(cor(data), layout = "circle", edge.labels = TRUE)              # korelasyon ağı
+qgraph(cor(data), graph = "pcor", sampleSize = nrow(data),
+       layout = "circle", edge.labels = TRUE)                         # kısmi korelasyon ağı
+
+
+
+library(bootnet)
+net <- estimateNetwork(data, default = "EBICglasso")
+plot(net, layout = "circle")
+
+
+
+net <- qgraph(cor(data), graph = "glasso", sampleSize = nrow(data), layout = "circle")
+centralityPlot(net, include = c("Strength", "ExpectedInfluence"), scale = "raw")
+
+
+
+library(qgraph)
+
+# Veri: her değişken BİR ÖNCEKİ ölçümdeki değişkene bağlı (kısır döngü)
+set.seed(1); n <- 120                       # 30 gün x 4 ölçüm
+d <- data.frame(Insomnia = rnorm(n), Fatigue = rnorm(n), Focus = rnorm(n),
+                Anxiety = rnorm(n), Worthlessness = rnorm(n), Isolation = rnorm(n))
+for (t in 2:n) {
+  d$Insomnia[t]      <-  0.4 * d$Isolation[t-1]     + rnorm(1)
+  d$Fatigue[t]       <-  0.5 * d$Insomnia[t-1]      + rnorm(1)
+  d$Focus[t]         <- -0.5 * d$Fatigue[t-1]       + rnorm(1)
+  d$Anxiety[t]       <- -0.5 * d$Focus[t-1]         + rnorm(1)
+  d$Worthlessness[t] <-  0.5 * d$Anxiety[t-1]       + rnorm(1)
+  d$Isolation[t]     <-  0.5 * d$Worthlessness[t-1] + rnorm(1)
+}
+
+# ANALİZ: üç satır
+Y   <- as.matrix(d[-1, ])              # şimdi (t)
+fit <- lm(Y ~ ., data = d[-n, ])       # bir önceki ölçüm (t-1)
+B   <- coef(fit)[-1, ]                 # satır = önce, sütun = sonra
+
+qgraph(B, layout = "circle", edge.labels = TRUE, minimum = 0.25)
+
+
+# Bir danışanın 30 günlük günlüğü: günde 5 bildirim, her soru 1-5 arası puanlanmış.
+# Boş satırlar = danışanın cevaplamadığı bildirimler.
+
+library(graphicalVAR)
+
+veri <- read.csv2("danisan_gunluk.csv")
+
+ag <- graphicalVAR(danisan_gunluk,
+                   vars    = c("Uykusuzluk", "Yorgunluk", "Odak", "Kaygi", "Degersizlik", "Izolasyon"),
+                   dayvar  = "Gun",     # gün değişince gece arası var: akşam -> sabah yordanmaz
+                   beepvar = "Olcum")   # günün kaçıncı bildirimi
+
+plot(ag, edge.labels = TRUE)
+
+
+library(qgraph)
+centralityPlot(ag$PDC, include = c("OutStrength", "InStrength"))
