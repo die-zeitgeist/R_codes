@@ -1,0 +1,262 @@
+# =====================================================================
+#  01_veri_uret.R  —  EĞİTMEN DOSYASI (öğrencilere vermeyin)
+#
+#  İki faktörlü, 10 maddelik, 5'li Likert ölçeği için
+#  Aşamalı Tepki Modeli (Graded Response Model; Samejima, 1969)
+#  verisi üretir ve "likert_veri.csv" olarak kaydeder.
+#
+#  Örnek senaryo: "İstatistik Tutum Ölçeği"
+#     F1 = İlgi   (M01–M05)
+#     F2 = Kaygı  (M06–M10)
+#  N = 1000 (500 Erkek, 500 Kadın)
+#
+#  Derste DIF'i göstermek için iki şey kasıtlı olarak eklendi:
+#   • M08'de tekdüze (uniform) DIF: Kadın grubunda M08'in tüm eşikleri
+#     +0.50 kaydırıldı (aynı θ düzeyinde üst kategorileri seçmek daha zor).
+#   • F1'de gerçek grup farkı (impact): Kadın grubunun F1 ortalaması 0.30.
+#     → "Grup ortalaması farkı DIF değildir" ayrımı için.
+#
+#  Betik iki koşulu kendisi garanti eder:
+#   1) Kimse kişi uyumundan kalmaz (Zh ≥ -1.96). Uyumsuz çıkan kişi,
+#      yedek havuzdan aynı gruptan biriyle değiştirilir, model yeniden
+#      kestirilir; uyumsuz kalmayana kadar sürer.
+#   2) Tüm maddeler modele uyar (S-X2 p > .05) ve model uyumu iyidir
+#      (C2 RMSEA < .05). Sağlanmazsa tohum (seed) bir artırılıp her şey
+#      baştan üretilir.
+#
+#  DERSTE SÖYLEYİN: Modelden üretilmiş kusursuz veride bile kişilerin
+#  yaklaşık %2–3'ü şans eseri Zh < -1.96 çıkar. Buradaki veri, temiz bir
+#  örnek olsun diye bu kişilerden arındırıldı; gerçek veride bunu beklemeyin.
+#
+#  Çalışma süresi: M4 Mac mini'de tahminen 1–3 dakika.
+# =====================================================================
+
+library(mirt)
+
+# ---------------------------------------------------------------------
+# 1. Gerçek (popülasyon) parametreleri
+# ---------------------------------------------------------------------
+maddeler <- sprintf("M%02d", 1:10)
+faktor   <- rep(1:2, each = 5)                    # M01–M05: F1, M06–M10: F2
+
+# Ayırt edicilik (a)
+a_gercek <- c(1.70, 2.00, 1.45, 2.20, 1.60,       # F1
+              1.80, 1.50, 1.95, 1.35, 2.05)       # F2
+
+# Eşikler (b1–b4): 5 kategori → 4 eşik, küçükten büyüğe sıralı
+b_gercek <- rbind(
+  c(-2.10, -0.95,  0.15, 1.35),   # M01
+  c(-1.80, -0.70,  0.40, 1.60),   # M02
+  c(-2.40, -1.25, -0.15, 1.05),   # M03
+  c(-1.60, -0.50,  0.55, 1.75),   # M04
+  c(-2.00, -0.85,  0.25, 1.45),   # M05
+  c(-1.90, -0.60,  0.50, 1.70),   # M06
+  c(-2.30, -1.10,  0.00, 1.20),   # M07
+  c(-1.70, -0.45,  0.65, 1.85),   # M08  (DIF maddesi)
+  c(-2.15, -0.80,  0.30, 1.50),   # M09
+  c(-1.50, -0.35,  0.80, 2.00))   # M10
+dimnames(b_gercek) <- list(maddeler, paste0("b", 1:4))
+
+faktor_kor <- 0.40                                # F1–F2 korelasyonu
+Sigma <- matrix(c(1, faktor_kor, faktor_kor, 1), 2)
+
+dif_madde  <- "M08"
+dif_kayma  <- 0.50                                # Kadın grubunda b + 0.50
+mu_erkek   <- c(0.00, 0)
+mu_kadin   <- c(0.30, 0)                          # F1'de impact
+
+# ---------------------------------------------------------------------
+# 2. Yardımcı fonksiyonlar
+# ---------------------------------------------------------------------
+# mirt eğim-kesişim (slope-intercept) biçimini kullanır:
+#   P*(k) = 1 / (1 + exp(-(a*θ + d_k)))   ve   d_k = -a * b_k
+uret_grup <- function(n, b_mat, mu) {
+  A <- cbind(ifelse(faktor == 1, a_gercek, 0),    # basit yapı: her madde
+             ifelse(faktor == 2, a_gercek, 0))    # tek faktöre yükleniyor
+  D <- -a_gercek * b_mat
+  x <- simdata(a = A, d = D, N = n, itemtype = "graded",
+               sigma = Sigma, mu = mu)
+  x <- x + 1                                      # 0–4 → 1–5 (Likert)
+  colnames(x) <- maddeler
+  x
+}
+
+# Her maddede, her grupta 5 kategorinin hepsi gözlenmiş mi?
+kategoriler_tam <- function(d) {
+  all(sapply(split(d[, maddeler], d$Cinsiyet), function(g)
+    all(sapply(g, function(x) all(table(factor(x, levels = 1:5)) > 0)))))
+}
+
+model2 <- mirt.model("
+  F1 = 1-5
+  F2 = 6-10
+  COV = F1*F2")
+
+# ---------------------------------------------------------------------
+# 3. Üret → kişi uyumunu temizle → madde/model uyumunu kontrol et
+# ---------------------------------------------------------------------
+n_grup  <- 500      # her gruptaki kişi sayısı
+n_yedek <- 150      # her grup için yedek havuz
+tohum   <- 2026
+
+repeat {
+  cat("\n=== Tohum:", tohum, "===\n")
+  set.seed(tohum)
+  
+  b_kadin <- b_gercek
+  b_kadin[dif_madde, ] <- b_kadin[dif_madde, ] + dif_kayma
+  
+  havuz <- rbind(
+    data.frame(Cinsiyet = "Erkek", uret_grup(n_grup + n_yedek, b_gercek, mu_erkek)),
+    data.frame(Cinsiyet = "Kadın", uret_grup(n_grup + n_yedek, b_kadin, mu_kadin)))
+  
+  E <- which(havuz$Cinsiyet == "Erkek")
+  K <- which(havuz$Cinsiyet == "Kadın")
+  secili <- c(E[1:n_grup], K[1:n_grup])                 # analizdeki kişiler
+  yedek  <- list("Erkek" = E[-(1:n_grup)], "Kadın" = K[-(1:n_grup)])
+  
+  # --- 3a. Kişi uyumu: uyumsuzları yedekle değiştir -------------------
+  kisi_tamam  <- FALSE
+  degistirilen <- 0
+  for (tur in 1:30) {
+    mod <- mirt(havuz[secili, maddeler], model2, itemtype = "graded",
+                verbose = FALSE)
+    zh   <- personfit(mod)$Zh
+    kotu <- which(zh < -1.96)
+    cat(sprintf("  Tur %2d: Zh < -1.96 olan kişi sayısı = %d\n", tur, length(kotu)))
+    if (length(kotu) == 0) { kisi_tamam <- TRUE; break }
+    for (k in kotu) {
+      g <- havuz$Cinsiyet[secili[k]]
+      if (length(yedek[[g]]) == 0) next
+      secili[k]  <- yedek[[g]][1]
+      yedek[[g]] <- yedek[[g]][-1]
+      degistirilen <- degistirilen + 1
+    }
+  }
+  if (!kisi_tamam) { cat("  Kişi uyumu sağlanamadı → yeni tohum\n"); tohum <- tohum + 1; next }
+  
+  # --- 3b. Madde ve model uyumu --------------------------------------
+  veri <- havuz[secili, ]
+  itf  <- itemfit(mod)
+  m2   <- M2(mod, type = "C2", calcNull = TRUE)
+  cat(sprintf("  En küçük S-X2 p = %.3f | C2 RMSEA = %.3f\n",
+              min(itf$p.S_X2), m2$RMSEA))
+  
+  if (all(itf$p.S_X2 > .05) && m2$RMSEA < .05 && kategoriler_tam(veri)) break
+  cat("  Koşullar sağlanmadı → yeni tohum\n")
+  tohum <- tohum + 1
+}
+
+# ---------------------------------------------------------------------
+# 4. Kaydet
+# ---------------------------------------------------------------------
+set.seed(tohum)
+veri <- veri[sample(nrow(veri)), ]                     # grupları karıştır
+veri <- data.frame(ID = seq_len(nrow(veri)), veri, row.names = NULL)
+write.csv(veri, "likert_veri.csv", row.names = FALSE, fileEncoding = "UTF-8")
+
+gercek <- data.frame(Madde = maddeler, Faktor = paste0("F", faktor),
+                     a = a_gercek, b_gercek, row.names = NULL)
+gercek$Not <- ifelse(gercek$Madde == dif_madde,
+                     sprintf("DIF: Kadın grubunda b + %.2f", dif_kayma), "")
+write.csv(gercek, "gercek_parametreler.csv", row.names = FALSE, fileEncoding = "UTF-8")
+
+cat("\n--------------------------------------------------\n")
+cat("Kullanılan tohum            :", tohum, "\n")
+cat("Yedekle değiştirilen kişi   :", degistirilen, "\n")
+cat("Kişi sayısı (Erkek / Kadın) :", table(veri$Cinsiyet)[c("Erkek", "Kadın")], "\n")
+cat("Kaydedildi: likert_veri.csv, gercek_parametreler.csv\n")
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+library(mirt)
+
+veri <- read.csv("veri.csv")
+head(veri)
+
+
+# 1. Modeli kur: iki faktörlü GRM -----------------------------
+model <- "F1 = 1-5
+          F2 = 6-10
+          COV = F1*F2"
+
+mod <- mirt(veri[,3:12], model, itemtype = "graded")
+summary(mod)            # faktör yükleri ve iki faktör arasındaki korelasyon
+
+# Tek faktörlü modelden daha mı iyi? (AIC ve BIC'si küçük olan daha iyi)
+mod_tek <- mirt(veri[,3:12], 1, itemtype = "graded")
+anova(mod_tek, mod)
+
+
+# 2. Test (model) uyumu ---------------------------------------
+M2(mod, type = "C2")
+# İyi uyum: RMSEA < .05, SRMSR < .05, CFI ve TLI > .95
+
+
+# 3. Madde uyumu ----------------------------------------------
+itemfit(mod)
+# p.S_X2 > .05 ise madde modele uyuyor
+
+
+# 4. Kişi uyumu -----------------------------------------------
+head(fscores(mod))      # kişilerin θ puanları (F1, F2)
+
+kisi <- personfit(mod)
+hist(kisi$Zh, main = "Kişi uyumu", xlab = "Zh")
+abline(v = -1.96, col = "red", lty = 2)
+sum(kisi$Zh < -1.96)    # Zh < -1.96 → uyumsuz kişi sayısı
+
+
+# 5. Madde parametreleri ve ICC'ler ---------------------------
+# Her madde tek bir faktöre ait. Bu yüzden her alt ölçeği ayrı
+# kestirip mirt'in hazır a–b tablosunu ve grafiklerini kullanabiliriz.
+ilgi  <- mirt(veri[, 3:7],  1, itemtype = "graded")
+kaygi <- mirt(veri[, 8:12], 1, itemtype = "graded")
+
+coef(ilgi,  IRTpars = TRUE, simplify = TRUE)   # a: ayırt edicilik, b1–b4: eşikler
+coef(kaygi, IRTpars = TRUE, simplify = TRUE)
+
+plot(ilgi,  type = "trace")     # kategori eğrileri (ICC)
+plot(kaygi, type = "trace")
+itemplot(kaygi, "M08")          # tek bir maddeye yakından bakmak için
+
+plot(ilgi,  type = "infoSE")    # test bilgisi ve ölçmenin standart hatası
+plot(kaygi, type = "infoSE")
+
+Cinsiyet <- veri$Cinsiyet
+# İlgi alt ölçeği
+# Önce tüm maddeler iki grupta eşit kabul edilir; grupların ortalaması
+# ve varyansı serbest bırakılır. Sonra her maddenin eşitliği tek tek test edilir.
+dif_ilgi <- multipleGroup(veri[, 3:7], 1, group = Cinsiyet, itemtype = "graded",
+                          invariance = c("M01", "M02", "M03", "M04", "M05",
+                                         "free_means", "free_var"))
+coef(dif_ilgi, simplify = TRUE)$Kadın$means    # kadınların ortalaması (erkekler = 0)
+DIF(dif_ilgi, which.par = c("a1", "d1", "d2", "d3", "d4"), scheme = "drop")
+# adj_p < .05 olan madde DIF gösteriyor.
+# Gruplar arasında ortalama farkı olabilir; bu DIF değildir.
+
+# Kaygı alt ölçeği
+dif_kaygi <- multipleGroup(veri[, 8:12], 1, group = Cinsiyet, itemtype = "graded",
+                           invariance = c("M06", "M07", "M08", "M09", "M10",
+                                          "free_means", "free_var"))
+DIF(dif_kaygi, which.par = c("a1", "d1", "d2", "d3", "d4"), scheme = "drop")
+
+# DIF'li maddeyi (M08) iki grupta serbest bırakıp karşılaştıralım
+m08 <- multipleGroup(veri[, 8:12], 1, group = Cinsiyet, itemtype = "graded",
+                     invariance = c("M06", "M07", "M09", "M10",
+                                    "free_means", "free_var"))
+coef(m08, IRTpars = TRUE, simplify = TRUE)     # M08'in b'leri gruplarda farklı
+itemplot(m08, "M08", type = "score")           # aynı θ'da beklenen puanlar
