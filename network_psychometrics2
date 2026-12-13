@@ -68,3 +68,23 @@ plot(ag, edge.labels = TRUE)
 
 library(qgraph)
 centralityPlot(ag$PDC, include = c("OutStrength", "InStrength"))
+
+
+
+
+
+
+MADDE ANALİZİ OLARAK KULLANILABİLECEK YÖNTEMLER:
+
+library(EGAnet)
+veri <- psych::bfi[, 1:25]          # 25 madde: N, E, C, A, O harfleriyle başlayan 5'er madde
+
+UVA(veri)                           # 1) Birbirinin tekrarı olan madde var mı?
+ega <- EGA(veri)                    # 2) Kaç boyut var, hangi madde nerede?
+net.loads(ega)                      # 3) Ağ yükleri (faktör yükünün karşılığı)
+boot <- bootEGA(veri, seed = 1)     # 4) Sonuç ne kadar kararlı? (500 tekrar, 1-2 dk sürebilir)
+dimensionStability(boot)            # 5) Yapısal tutarlılık ve madde kararlılığı
+itemDiagnostics(veri)               # 6) Hepsini tek seferde yapan işlem ama bir isme bağlamak gerekir. 
+
+
+
